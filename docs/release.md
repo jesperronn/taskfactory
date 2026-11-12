@@ -5,20 +5,13 @@ tasks TF-070 to TF-077 implement it.
 
 ## Status
 
-Partly implemented. `bin/build`, `bin/install`, `bin/package` and the
-`bin/release` dry run with `--tag` exist. The release workflow and
-publishing do not exist yet. They are planned in these tasks:
+Implemented, but no release has been published yet. `bin/build`,
+`bin/install`, `bin/package`, `bin/release` (dry run, `--tag`, `--publish`),
+`bin/release-publish` and `.github/workflows/release.yml` exist. Two tasks
+remain:
 
-- TF-070: version parsing and bump advice
-- TF-071: prerelease versions (`-rc.N`)
-- TF-072: cross-build and packaging
-- TF-073: `bin/release` dry run, gates and annotated tag
-- TF-074: GitHub Actions release workflow
-- TF-075: `bin/release --publish` local fallback
-- TF-076: first release `v1.0.0-rc.1`
-- TF-077: release notes (decided before the stable `v1.0.0`)
-- TF-095: `taskfactory skill install`
-- TF-080: `npx skills add` compatibility and the install paths in the README
+- TF-076: first release `v1.0.0-rc.1` (ready)
+- TF-077: release notes, decided before the stable `v1.0.0` (inbox)
 
 ## Releases are human-started
 

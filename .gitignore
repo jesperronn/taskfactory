@@ -45,3 +45,9 @@ dist/
 .taskfactory/integration-evidence/
 .taskfactory/logs/
 .taskfactory/worktrees/
+
+# Built CLI binary at the repo root (bin/build writes to dist/)
+/taskfactory
+
+# Local tooling
+node_modules/
