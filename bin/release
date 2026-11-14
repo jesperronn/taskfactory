@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # release — release dry run by default; --tag tags locally, --publish pushes (human-run only)
-# bin/release <version> [--tag [--publish]] [--allow-unsigned]
+# bin/release <version> [--tag [--publish]]
 #
 # Default is a DRY RUN that changes nothing in the repository: it checks the
 # gates, prints the bump advice, builds the artifacts into a temporary
 # directory with bin/package and prints what a real run would do.
-# --tag additionally creates the annotated tag locally, only when the user's
-# git config has tag.gpgSign true or --allow-unsigned is given. The script
-# never signs explicitly, never pushes, never publishes and never uses the
-# network except the optional `git fetch origin`. Signing follows the user's
-# own git configuration. Policy: docs/release.md.
+# --tag additionally creates the annotated tag locally with git tag -a. The
+# script never signs explicitly and checks nothing about signing: whether the
+# tag is signed follows the user's own git configuration. The script never
+# pushes, never publishes and never uses the network except the optional
+# `git fetch origin`. Policy: docs/release.md.
 #
 # --publish (requires --tag, never the default; the local fallback for when
 # GitHub Actions is unavailable) is the ONLY path that pushes or uses gh.
-# Order: gates and signing gate; gh release view (a release that already
+# Order: gates; gh release view (a release that already
 # exists, or an unreadable state, stops here with the repository unchanged);
 # bin/package once; create the tag; git push origin <version>; gh release
 # view again (the workflow may have created the release meanwhile); then
@@ -37,7 +37,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "${script_dir}/release.lib.sh"
 
 usage() {
-  echo "Usage: bin/release <version> [--tag [--publish]] [--allow-unsigned]" >&2
+  echo "Usage: bin/release <version> [--tag [--publish]]" >&2
 }
 
 gh_cmd() {
@@ -46,13 +46,14 @@ gh_cmd() {
 
 version=""
 do_tag=0
-allow_unsigned=0
 do_publish=0
 for arg in "$@"; do
   case "${arg}" in
     --tag) do_tag=1 ;;
     --publish) do_publish=1 ;;
-    --allow-unsigned) allow_unsigned=1 ;;
+    --allow-unsigned)
+      echo "bin/release: --allow-unsigned is gone and ignored; signing follows your git config" >&2
+      ;;
     -*) echo "bin/release: unknown option: ${arg}" >&2; usage; exit 2 ;;
     *)
       if [[ -n "${version}" ]]; then usage; exit 2; fi
@@ -136,16 +137,6 @@ run_check() { # name command
 }
 run_check tests "${RELEASE_TEST_CMD:-bin/test}"
 run_check lint "${RELEASE_LINT_CMD:-bin/lint}"
-
-# Gate: signing, only when tagging.
-if (( do_tag )) && (( ! allow_unsigned )); then
-  sign=$(git config --get --type=bool tag.gpgSign || true)
-  if [[ "${sign}" != true ]]; then
-    fail_gate "signing: tag.gpgSign is not true in your git config; set it or pass --allow-unsigned (nothing was tagged)"
-  else
-    echo "ok: tag.gpgSign is true"
-  fi
-fi
 
 # Advice and version check.
 echo

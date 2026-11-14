@@ -215,19 +215,42 @@ if want versions; then
 fi
 
 if want signing; then
-  new_fixture sign
-  before=$(snapshot)
+  # Tagging never checks signing config: unset, false and true all tag.
+  new_fixture sign-unset
   run_release v1.0.0-rc.1 --tag
-  assert_eq "${status}" 1 "--tag without tag.gpgSign exits 1"
-  assert_has "${out}" "signing: tag.gpgSign is not true" "refusal explains tag.gpgSign"
-  assert_eq "$(snapshot)" "${before}" "refused tagging creates nothing"
+  assert_eq "${status}" 0 "--tag with tag.gpgSign unset succeeds"
+  assert_lacks "${out}" "signing:" "no signing gate is printed"
+  assert_eq "$(git -C "${fx}" cat-file -t v1.0.0-rc.1)" tag "tag.gpgSign unset creates an annotated tag"
+  assert_eq "$(git -C "${origin}" tag --list)" "" "tag.gpgSign unset pushes nothing"
+
+  new_fixture sign-false
   git -C "${fx}" config tag.gpgSign false
   run_release v1.0.0-rc.1 --tag
-  assert_eq "${status}" 1 "--tag with tag.gpgSign false exits 1"
-  assert_eq "$(git -C "${fx}" tag --list)" "" "tag.gpgSign false creates no tag"
+  assert_eq "${status}" 0 "--tag with tag.gpgSign false succeeds"
+  assert_eq "$(git -C "${fx}" cat-file -t v1.0.0-rc.1)" tag "tag.gpgSign false creates an annotated tag"
+
+  new_fixture sign-true
+  # Same stand-in gpg.program as the tag section; no real key is used.
+  gpgstub="${tmp}/gpg-signing-stub"
+  cat > "${gpgstub}" <<'GPG'
+#!/usr/bin/env bash
+cat > /dev/null
+echo "[GNUPG:] SIG_CREATED D 1 8 00 0 0 0 0" >&2
+printf '%s\n' "-----BEGIN PGP SIGNATURE-----" stub "-----END PGP SIGNATURE-----"
+GPG
+  chmod +x "${gpgstub}"
+  git -C "${fx}" config tag.gpgSign true
+  git -C "${fx}" config gpg.program "${gpgstub}"
+  run_release v1.0.0-rc.1 --tag
+  assert_eq "${status}" 0 "--tag with tag.gpgSign true succeeds"
+  assert_eq "$(git -C "${fx}" cat-file -t v1.0.0-rc.1)" tag "tag.gpgSign true creates an annotated tag"
+
+  # The old option is accepted with a note and otherwise ignored.
+  new_fixture sign-allow
   run_release v1.0.0-rc.1 --tag --allow-unsigned
-  assert_eq "${status}" 0 "--allow-unsigned permits tagging"
-  assert_eq "$(git -C "${fx}" cat-file -t v1.0.0-rc.1)" tag "--allow-unsigned creates an annotated tag"
+  assert_eq "${status}" 0 "--allow-unsigned still runs"
+  assert_has "${out}" "--allow-unsigned is gone" "--allow-unsigned prints a one-line note"
+  assert_eq "$(git -C "${fx}" cat-file -t v1.0.0-rc.1)" tag "--allow-unsigned still creates an annotated tag"
   assert_eq "$(git -C "${origin}" tag --list)" "" "--allow-unsigned pushes nothing"
 fi
 
@@ -328,20 +351,6 @@ new_gh() { # [existing-prerelease-value]
 }
 gh_calls() { cat "${FAKE_GH_DIR}/calls.log"; }
 gh_count() { grep -c "$1" "${FAKE_GH_DIR}/calls.log" || true; }
-sign_fixture() { # signed tagging via a stand-in gpg.program
-  local g="${tmp}/gpg-pub-stub"
-  if [[ ! -x "${g}" ]]; then
-    cat > "${g}" <<'GPG'
-#!/usr/bin/env bash
-cat > /dev/null
-echo "[GNUPG:] SIG_CREATED D 1 8 00 0 0 0 0" >&2
-printf '%s\n' "-----BEGIN PGP SIGNATURE-----" stub "-----END PGP SIGNATURE-----"
-GPG
-    chmod +x "${g}"
-  fi
-  # Two settings written to the repository config, with no git processes.
-  printf '[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = %s\n' "${g}" >> "${fx}/.git/config"
-}
 
 if want publish-needs-flag; then
   new_fixture pnf; new_gh
@@ -355,7 +364,6 @@ if want publish-needs-flag; then
   assert_eq "${status}" 0 "dry run still exits 0"
   assert_eq "$(gh_calls)" "" "dry run never calls gh"
   assert_eq "$(snapshot)" "${before}" "dry run changes nothing"
-  sign_fixture
   run_release v1.0.0-rc.1 --tag
   assert_eq "${status}" 0 "--tag without --publish succeeds"
   assert_eq "$(git -C "${origin}" tag --list)" "" "--tag without --publish pushes nothing"
@@ -366,7 +374,7 @@ if want publish-needs-flag; then
 fi
 
 if want publish-existing; then
-  new_fixture pex; new_gh true; sign_fixture
+  new_fixture pex; new_gh true
   before=$(snapshot)
   run_release v1.0.0-rc.1 --tag --publish
   assert_eq "${status}" 1 "an existing release exits 1"
@@ -378,29 +386,21 @@ if want publish-existing; then
 fi
 
 if want publish-failures; then
-  new_fixture pfail; new_gh; sign_fixture
+  new_fixture pfail; new_gh
   before=$(snapshot)
   FAKE_GH_VIEW_FAIL=1 run_release v1.0.0-rc.1 --tag --publish
   assert_eq "${status}" 1 "gh view HTTP 500 exits 1"
   assert_has "${out}" "cannot read the release state" "unreadable state is named"
   assert_eq "$(snapshot)" "${before}" "unreadable state: nothing tagged or pushed"
-  # Signing gate still applies to --publish.
-  new_fixture pfail2; new_gh
-  before=$(snapshot)
-  run_release v1.0.0-rc.1 --tag --publish
-  assert_eq "${status}" 1 "--publish without tag.gpgSign exits 1"
-  assert_has "${out}" "signing: tag.gpgSign is not true" "signing gate applies to --publish"
-  assert_eq "$(gh_calls)" "" "failed gate never calls gh"
-  assert_eq "$(snapshot)" "${before}" "failed gate changes nothing"
   # Create fails after the push.
-  new_fixture pfail3; new_gh; sign_fixture
+  new_fixture pfail3; new_gh
   FAKE_GH_CREATE_FAIL=1 run_release v1.0.0-rc.1 --tag --publish
   assert_eq "${status}" 1 "create failure exits non-zero"
   assert_has "${out}" "WAS pushed" "create failure says the tag was pushed"
   assert_has "${out}" "workflow may have published" "create failure says the workflow may have published"
   assert_eq "$(git -C "${origin}" tag --list)" "v1.0.0-rc.1" "the tag is on origin after the create failure"
   # View failing only after the push.
-  new_fixture pfail4; new_gh; sign_fixture
+  new_fixture pfail4; new_gh
   # Fail the second view only: wrap via a flag file read by a dedicated fake.
   mkdir -p "${tmp}/fakebin2"
   cat > "${tmp}/fakebin2/gh" <<'FAKE2'
@@ -419,7 +419,7 @@ FAKE2
 fi
 
 if want publish-new; then
-  new_fixture pnew; new_gh; sign_fixture
+  new_fixture pnew; new_gh
   run_release v1.0.0-rc.1 --tag --publish
   assert_eq "${status}" 0 "publish of a new release exits 0"
   assert_has "${out}" "created by local publish" "the create path is named"
@@ -434,21 +434,22 @@ if want publish-new; then
   assert_has "${create}" "taskfactory-skill_v1.0.0-rc.1.tar.gz" "create includes the skill archive"
   assert_has "${create}" "SHA256SUMS" "create includes the checksums"
   # Stable: no --prerelease.
-  new_fixture pnew2; new_gh; sign_fixture
+  new_fixture pnew2; new_gh
   run_release v1.0.0 --tag --publish
   assert_eq "${status}" 0 "stable publish exits 0"
   create=$(grep 'release create' "${FAKE_GH_DIR}/calls.log")
   assert_has "${create}" "release create v1.0.0 --title v1.0.0 --notes Release v1.0.0 " "stable create arguments"
   assert_lacks "${create}" "--prerelease" "stable release is not a prerelease"
-  # Unsigned path with --allow-unsigned.
+  # The removed --allow-unsigned option is only a note; publishing is unchanged.
   new_fixture pnew3; new_gh
   run_release v1.0.0-rc.1 --tag --publish --allow-unsigned
   assert_eq "${status}" 0 "--allow-unsigned publish exits 0"
-  assert_eq "$(git -C "${origin}" tag --list)" "v1.0.0-rc.1" "unsigned publish pushed the tag"
+  assert_has "${out}" "--allow-unsigned is gone" "--allow-unsigned publish prints the note"
+  assert_eq "$(git -C "${origin}" tag --list)" "v1.0.0-rc.1" "publish with --allow-unsigned pushed the tag"
 fi
 
 if want publish-race; then
-  new_fixture prace; new_gh; sign_fixture
+  new_fixture prace; new_gh
   FAKE_GH_APPEAR_AT=2 FAKE_GH_PRERELEASE=true run_release v1.0.0-rc.1 --tag --publish
   assert_eq "${status}" 0 "race path exits 0"
   assert_has "${out}" "release already created by the workflow, assets reconciled" "the reconcile path is named"

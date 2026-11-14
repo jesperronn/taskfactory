@@ -34,14 +34,16 @@ then there are no generated notes.
 
 ## Signing
 
-The scripts never pass `-s`, `-u` or any signing flag. Signing follows the
-user's own git configuration. `bin/release` refuses to create the tag unless
-`tag.gpgSign` is true in that configuration, or the human passes
-`--allow-unsigned`.
+The scripts never pass `-s`, `-u` or any signing flag, and nothing in the
+release tooling checks or sets signing. `--tag` creates the tag with
+`git tag -a`, so it is signed only if the user's own git configuration (for
+example `tag.gpgSign`) says so. The `--allow-unsigned` option is gone: a
+command line that still passes it gets a one-line note and otherwise runs as
+usual.
 
 ## The `bin/release` command
 
-`bin/release <version> [--tag [--publish]] [--allow-unsigned]` is a dry run by default
+`bin/release <version> [--tag [--publish]]` is a dry run by default
 and changes nothing in the repository. It collects and reports all gate
 failures together and exits 1 if any failed (usage errors exit 2). The gates
 are: the branch is `main`, the tree is clean (untracked files included),
@@ -101,10 +103,9 @@ Two paths publish a release, and both are idempotent:
 ### Local fallback: `bin/release <version> --tag --publish`
 
 `--publish` requires `--tag` (otherwise exit 2), is never the default and is
-the only path that pushes or calls `gh`. `--allow-unsigned` works as for
-`--tag`. The order is:
+the only path that pushes or calls `gh`. The order is:
 
-1. The TF-073 gates, including the signing gate.
+1. The TF-073 gates.
 2. `gh release view <version>`. If a release already exists, or its state
    cannot be read (anything other than "release not found"), the script exits
    1 before creating the tag or pushing anything, so the repository is left
