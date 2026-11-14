@@ -55,3 +55,11 @@ Check: bin/lint
 ## Verification
 
 Run each check from the repository root and report each exit code.
+
+## Claim
+
+Owner: haiku-worker-120
+Branch: task/TF-120
+Worktree: /Users/jesper/src/taskfactory/.taskfactory/worktrees/TF-120
+Base commit: 5e7aa3be3905d506e4cfc7dbbd1e2771d3fa2dca
+Started at: 2026-11-14T12:00:54Z
