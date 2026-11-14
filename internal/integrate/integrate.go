@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"taskfactory/internal/config"
+	"taskfactory/internal/gitx"
 	"taskfactory/internal/paths"
 	"taskfactory/internal/statecommit"
 	"taskfactory/internal/taskvalidate"
@@ -143,7 +144,7 @@ func RunWith(root, id string, opts Options) (retErr error) {
 			}
 		}
 		if entry.MainAfter == "" {
-			if v, e := git(root, "rev-parse", "--verify", "refs/heads/"+baseBranch+"^{commit}"); e == nil {
+			if v, e := repoGit(root).Verify("refs/heads/" + baseBranch + "^{commit}"); e == nil {
 				entry.MainAfter = v
 			}
 		}
@@ -196,7 +197,7 @@ func RunWith(root, id string, opts Options) (retErr error) {
 		return e
 	}
 	entry.WorkerResult = wr.Result
-	actual, e := git(candidate, "rev-parse", "HEAD")
+	actual, e := repoGit(candidate).Head()
 	if e != nil || actual != wr.Result {
 		fail = &failure{outcome: "FAILED", stage: "eligibility", err: fmt.Errorf("task %s candidate HEAD does not match latest worker PASS result commit", id)}
 		return fail.err
@@ -205,13 +206,13 @@ func RunWith(root, id string, opts Options) (retErr error) {
 		fail = &failure{outcome: "FAILED", stage: "eligibility", err: fmt.Errorf("task %s candidate is not clean: %w", id, e)}
 		return fail.err
 	}
-	main, e := git(root, "rev-parse", "--verify", "refs/heads/"+baseBranch+"^{commit}")
+	main, e := repoGit(root).Verify("refs/heads/" + baseBranch + "^{commit}")
 	if e != nil {
 		fail = &failure{outcome: "BLOCKED", stage: "eligibility", err: fmt.Errorf("local refs/heads/%s is unavailable: %w", baseBranch, e)}
 		return fail.err
 	}
 	entry.MainBefore = main
-	if branchName, _ := git(root, "branch", "--show-current"); branchName != baseBranch {
+	if branchName, _ := repoGit(root).CurrentBranch(); branchName != baseBranch {
 		fail = &failure{outcome: "BLOCKED", stage: "eligibility", err: fmt.Errorf("repository worktree must have local %s checked out (currently %q)", baseBranch, branchName)}
 		return fail.err
 	}
@@ -242,12 +243,13 @@ func RunWith(root, id string, opts Options) (retErr error) {
 		return nil
 	}
 	for {
-		if output, rebaseErr := gitOutputErr(candidate, "rebase", main); rebaseErr != nil {
-			_, _ = git(candidate, "rebase", "--abort")
+		if output, rebaseErr := repoGit(candidate).Combined("rebase", main); rebaseErr != nil {
+			rebaseErr = gitx.Underlying(rebaseErr)
+			_, _ = repoGit(candidate).Run("rebase", "--abort")
 			fail = &failure{outcome: "FAILED", stage: "rebase", output: output, err: rebaseErr}
 			return fmt.Errorf("rebase task %s onto %s: %w", id, baseBranch, rebaseErr)
 		}
-		verified, e := git(candidate, "rev-parse", "HEAD")
+		verified, e := repoGit(candidate).Head()
 		if e != nil {
 			fail = &failure{outcome: "FAILED", stage: "rebase", err: e}
 			return e
@@ -280,7 +282,7 @@ func RunWith(root, id string, opts Options) (retErr error) {
 			fail = &failure{outcome: "FAILED", stage: "merge", err: e}
 			return e
 		}
-		current, e := git(root, "rev-parse", "--verify", "refs/heads/"+baseBranch+"^{commit}")
+		current, e := repoGit(root).Verify("refs/heads/" + baseBranch + "^{commit}")
 		if e != nil {
 			fail = &failure{outcome: "BLOCKED", stage: "merge", err: e}
 			return e
@@ -295,11 +297,12 @@ func RunWith(root, id string, opts Options) (retErr error) {
 		fail = &failure{outcome: "FAILED", stage: "merge", err: e}
 		return e
 	}
-	if out, err := gitOutputErr(root, "merge", "--ff-only", entry.Verified); err != nil {
+	if out, err := repoGit(root).Combined("merge", "--ff-only", entry.Verified); err != nil {
+		err = gitx.Underlying(err)
 		fail = &failure{outcome: "FAILED", stage: "merge", output: out, err: err}
 		return fmt.Errorf("fast-forward local %s: %w", baseBranch, err)
 	}
-	entry.MainAfter, _ = git(root, "rev-parse", "HEAD")
+	entry.MainAfter, _ = repoGit(root).Head()
 	for _, command := range cfg.Verification.Main {
 		out, code, startErr := runCommand(root, command)
 		if startErr != nil || *code != 0 {
@@ -380,14 +383,14 @@ func archiveTask(root, id, taskPath, archive string) *failure {
 	archiveRel := layout.TaskFileRel("archive", filepath.Base(taskPath))
 	activeRel := layout.TaskFileRel("active", filepath.Base(taskPath))
 	stagePaths := []string{archiveRel}
-	if _, trackedErr := git(gitRoot, "ls-files", "--error-unmatch", activeRel); trackedErr == nil {
+	if tracked, trackedErr := repoGit(gitRoot).IsTracked(activeRel); trackedErr == nil && tracked {
 		stagePaths = append(stagePaths, activeRel)
 	} else {
 		// Claims are deliberately uncommitted. When active is untracked, the
 		// committed lifecycle transition is the tracked ready deletion plus the
 		// archive addition; the claimed active file is operational state.
 		readyRel := layout.TaskFileRel("ready", filepath.Base(taskPath))
-		if _, readyErr := git(gitRoot, "ls-files", "--error-unmatch", readyRel); readyErr == nil {
+		if tracked, readyErr := repoGit(gitRoot).IsTracked(readyRel); readyErr == nil && tracked {
 			stagePaths = append(stagePaths, readyRel)
 		} else {
 			restore()
@@ -403,13 +406,15 @@ func archiveTask(root, id, taskPath, archive string) *failure {
 		return nil
 	}
 	addArgs := append([]string{"add", "-A", "--"}, stagePaths...)
-	if out, err := gitOutputErr(gitRoot, addArgs...); err != nil {
+	if out, err := repoGit(gitRoot).Combined(addArgs...); err != nil {
+		err = gitx.Underlying(err)
 		restore()
 		return &failure{outcome: "FAILED", stage: "archive", output: out, err: err}
 	}
-	if out, err := gitOutputErr(gitRoot, "commit", "-m", message); err != nil {
+	if out, err := repoGit(gitRoot).Combined("commit", "-m", message); err != nil {
+		err = gitx.Underlying(err)
 		resetArgs := append([]string{"reset", "--"}, stagePaths...)
-		_, _ = git(gitRoot, resetArgs...)
+		_, _ = repoGit(gitRoot).Run(resetArgs...)
 		restore()
 		return &failure{outcome: "FAILED", stage: "archive", output: out, err: fmt.Errorf("commit archive transition: %w", err)}
 	}
@@ -451,7 +456,7 @@ func recoverMerged(root, id, baseBranch string) (handled bool, merged attempt, f
 	if !found || last.Verified == "" {
 		return false, attempt{}, nil, nil
 	}
-	if _, e = git(root, "merge-base", "--is-ancestor", last.Verified, "refs/heads/"+baseBranch); e != nil {
+	if ancestor, e := repoGit(root).IsAncestor(last.Verified, "refs/heads/"+baseBranch); e != nil || !ancestor {
 		return false, attempt{}, nil, nil
 	}
 	name := ""
@@ -481,7 +486,7 @@ func recoverMerged(root, id, baseBranch string) (handled bool, merged attempt, f
 func finishPass(root, id string, entry *attempt, appended *bool, fail **failure, retErr *error) error {
 	entry.Outcome = "PASS"
 	entry.Stage = "archive"
-	entry.MainAfter, _ = git(root, "rev-parse", "HEAD")
+	entry.MainAfter, _ = repoGit(root).Head()
 	entry.Command = ""
 	entry.ExitCode = nil
 	entry.Output = ""
@@ -563,11 +568,11 @@ func candidateDetails(root, id string) (branch, base, worktree, path string, err
 		return "", "", "", "", e
 	}
 	worktree = abs
-	got, e := git(worktree, "branch", "--show-current")
+	got, e := repoGit(worktree).CurrentBranch()
 	if e != nil || got != branch {
 		return "", "", "", "", fmt.Errorf("task %s claimed worktree branch does not match %q", id, branch)
 	}
-	listing, e := git(root, "worktree", "list", "--porcelain")
+	listing, e := repoGit(root).WorktreeList()
 	registered := false
 	for _, block := range strings.Split(listing, "\n\n") {
 		for _, line := range strings.Split(block, "\n") {
@@ -631,7 +636,7 @@ func latestWorker(root, id, branch, base string) (workerRecord, error) {
 	if last.Outcome != "PASS" || last.Branch != branch || last.Base != base || !oidPattern.MatchString(last.Result) {
 		return last, fmt.Errorf("task %s latest worker evidence is not a matching PASS", id)
 	}
-	if _, e := git(root, "merge-base", "--is-ancestor", base, last.Result); e != nil {
+	if ancestor, e := repoGit(root).IsAncestor(base, last.Result); e != nil || !ancestor {
 		return last, fmt.Errorf("worker result does not descend from its base commit")
 	}
 	return last, nil
@@ -659,20 +664,20 @@ func cleanConfig(root string) error {
 		return nil
 	}
 	cfg := paths.ConfigRel()
-	tracked, e := git(root, "ls-files", "--error-unmatch", cfg)
-	if e != nil || tracked == "" {
+	tracked, e := repoGit(root).IsTracked(cfg)
+	if e != nil || !tracked {
 		return fmt.Errorf("%s must be tracked in HEAD", cfg)
 	}
-	if _, e = git(root, "diff", "--quiet", "HEAD", "--", cfg); e != nil {
+	if _, e = repoGit(root).Run("diff", "--quiet", "HEAD", "--", cfg); e != nil {
 		return fmt.Errorf("%s differs from HEAD", cfg)
 	}
-	if _, e = git(root, "diff", "--cached", "--quiet", "HEAD", "--", cfg); e != nil {
+	if _, e = repoGit(root).Run("diff", "--cached", "--quiet", "HEAD", "--", cfg); e != nil {
 		return fmt.Errorf("%s is staged", cfg)
 	}
 	return nil
 }
 func cleanTree(root string) error {
-	out, e := git(root, "status", "--porcelain", "--untracked-files=all")
+	out, e := repoGit(root).Run("status", "--porcelain", "--untracked-files=all")
 	if e != nil {
 		return e
 	}
@@ -682,9 +687,9 @@ func cleanTree(root string) error {
 	return nil
 }
 func cleanMainRuntime(root, id, worktreeRoot string) error {
-	out, e := gitOutputErr(root, "status", "--porcelain", "--untracked-files=all")
+	out, e := repoGit(root).Combined("status", "--porcelain", "--untracked-files=all")
 	if e != nil {
-		return e
+		return gitx.Underlying(e)
 	}
 	statuses := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
@@ -769,7 +774,7 @@ func registeredClaimWorktree(root, path string) bool {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}
-	listed, e := git(root, "worktree", "list", "--porcelain")
+	listed, e := repoGit(root).WorktreeList()
 	if e != nil {
 		return false
 	}
@@ -935,19 +940,15 @@ func runCommand(dir, command string) (string, *int, error) {
 	}
 	return b.String(), nil, e
 }
-func git(dir string, args ...string) (string, error) {
-	out, e := gitOutputErr(dir, args...)
-	if e != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), e, strings.TrimSpace(out))
-	}
-	return strings.TrimSpace(out), nil
+
+// repoGit returns the gitx runner for dir. Its --verbose lines keep the
+// "git -C <dir> <args>" form integrate has always printed.
+func repoGit(dir string) *gitx.Runner {
+	return gitx.New(dir).WithTrace(func(args []string) {
+		tracef("git -C %s %s", dir, strings.Join(args, " "))
+	})
 }
-func gitOutputErr(dir string, args ...string) (string, error) {
-	tracef("git -C %s %s", dir, strings.Join(args, " "))
-	c := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	out, e := c.CombinedOutput()
-	return string(out), e
-}
+
 func nextAttempt(root, id string) int {
 	b, e := os.ReadFile(paths.For(root).IntegrationEvidence(id))
 	if e != nil {

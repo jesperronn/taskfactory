@@ -81,10 +81,10 @@ func CheckMainWith(root string, opts Options) (retErr error) {
 		return nil
 	}
 	base := cfg.Git.BaseBranch
-	if branchName, _ := git(root, "branch", "--show-current"); branchName != base {
+	if branchName, _ := repoGit(root).CurrentBranch(); branchName != base {
 		return fmt.Errorf("repository worktree must have local %s checked out (currently %q)", base, branchName)
 	}
-	mainCommit, err := git(root, "rev-parse", "--verify", "refs/heads/"+base+"^{commit}")
+	mainCommit, err := repoGit(root).Verify("refs/heads/" + base + "^{commit}")
 	if err != nil {
 		return fmt.Errorf("local refs/heads/%s is unavailable: %w", base, err)
 	}
@@ -174,7 +174,7 @@ func loadStopState(root string) (stopState, error) {
 
 // requireMainAt verifies that the local base branch still points at want.
 func requireMainAt(root, base, want string) error {
-	got, err := git(root, "rev-parse", "--verify", "refs/heads/"+base+"^{commit}")
+	got, err := repoGit(root).Verify("refs/heads/" + base + "^{commit}")
 	if err != nil {
 		return fmt.Errorf("local refs/heads/%s is unavailable: %w", base, err)
 	}

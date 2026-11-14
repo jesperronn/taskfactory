@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -404,4 +405,19 @@ func moveOnceCommand(t *testing.T, root string) string {
 	t.Helper()
 	once := filepath.Join(t.TempDir(), "once")
 	return "if mkdir " + once + "; then git -C " + root + " -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -m moved; fi; exit 0"
+}
+
+// TestRequireMainAtErrorTextNamesTheGitCommand pins the message integrate prints
+// when the local base branch cannot be resolved. The git call now goes through
+// internal/gitx, and the text must not change.
+func TestRequireMainAtErrorTextNamesTheGitCommand(t *testing.T) {
+	root := t.TempDir()
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	err := requireMainAt(root, "nosuch", "0000000000000000000000000000000000000000")
+	const want = "local refs/heads/nosuch is unavailable: git rev-parse --verify refs/heads/nosuch^{commit}: exit status 128: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("requireMainAt error = %v, want prefix %q", err, want)
+	}
 }
