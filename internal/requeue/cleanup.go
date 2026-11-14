@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"taskfactory/internal/config"
+	"taskfactory/internal/gitx"
 	"taskfactory/internal/paths"
 )
 
@@ -59,7 +60,7 @@ func planCleanup(root, id, claimBlock string) (cleanupPlan, error) {
 	if branch == "" || branch == "main" || branch == base || strings.HasPrefix(branch, "-") {
 		return cleanupPlan{}, unsafeCleanup(id, worktree, branch, fmt.Sprintf("the branch %q is not a task branch", branch))
 	}
-	if _, err := git(root, "check-ref-format", "refs/heads/"+branch); err != nil {
+	if _, err := repoGit(root).Output("check-ref-format", "refs/heads/"+branch); err != nil {
 		return cleanupPlan{}, unsafeCleanup(id, worktree, branch, fmt.Sprintf("the branch %q is not a valid branch name", branch))
 	}
 
@@ -92,21 +93,21 @@ func planCleanup(root, id, claimBlock string) (cleanupPlan, error) {
 		return cleanupPlan{}, fmt.Errorf("refusing to requeue %s: inspect worktree %s: %w", id, worktree, statErr)
 	}
 
-	if _, err := git(root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+	if _, err := repoGit(root).Output("rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
 		plan.hasBranch = true
 	}
 	if !plan.hasDir && !plan.hasBranch {
 		return plan, nil
 	}
-	if _, err := git(root, "rev-parse", "--verify", "--quiet", "refs/heads/"+base); err != nil {
+	if _, err := repoGit(root).Output("rev-parse", "--verify", "--quiet", "refs/heads/"+base); err != nil {
 		return cleanupPlan{}, fmt.Errorf("refusing to requeue %s: cannot check %s against local %s: branch %s does not exist", id, branch, base, base)
 	}
 
 	var problems []string
 	if plan.hasDir {
-		status, err := git(worktree, "status", "--porcelain")
+		status, err := repoGit(worktree).Output("status", "--porcelain")
 		if err != nil {
-			return cleanupPlan{}, fmt.Errorf("refusing to requeue %s: check worktree %s: %w", id, worktree, err)
+			return cleanupPlan{}, fmt.Errorf("refusing to requeue %s: check worktree %s: %w", id, worktree, gitx.ShortError(err))
 		}
 		if strings.TrimSpace(status) != "" {
 			problems = append(problems, fmt.Sprintf("the worktree %s has uncommitted or untracked files:\n%s", worktree, strings.TrimRight(status, "\n")))
@@ -142,18 +143,18 @@ func unsafeCleanup(id, worktree, branch, reason string) error {
 // what it removed. A missing worktree or branch is not an error.
 func (p cleanupPlan) run(root string) (worktree, branch string, err error) {
 	if p.hasDir {
-		if _, err := git(root, "worktree", "remove", p.worktree); err != nil {
-			return "", "", err
+		if _, err := repoGit(root).Output("worktree", "remove", p.worktree); err != nil {
+			return "", "", gitx.ShortError(err)
 		}
 		worktree = p.worktree
 	} else if p.staleEntry {
-		if _, err := git(root, "worktree", "prune"); err != nil {
-			return "", "", err
+		if _, err := repoGit(root).Output("worktree", "prune"); err != nil {
+			return "", "", gitx.ShortError(err)
 		}
 	}
 	if p.hasBranch {
-		if _, err := git(root, "branch", "-d", p.branch); err != nil {
-			return worktree, "", err
+		if _, err := repoGit(root).Output("branch", "-d", p.branch); err != nil {
+			return worktree, "", gitx.ShortError(err)
 		}
 		branch = p.branch
 	}
@@ -199,9 +200,9 @@ func claimedLocation(root, id, block string) (worktree, branch string, err error
 // listWorktrees returns the registered worktrees. The first is the main
 // checkout. Paths are symlink-resolved.
 func listWorktrees(root string) ([]worktreeEntry, error) {
-	out, err := git(root, "worktree", "list", "--porcelain")
+	out, err := repoGit(root).Output("worktree", "list", "--porcelain")
 	if err != nil {
-		return nil, fmt.Errorf("list worktrees: %w", err)
+		return nil, fmt.Errorf("list worktrees: %w", gitx.ShortError(err))
 	}
 	var entries []worktreeEntry
 	for _, line := range strings.Split(out, "\n") {
@@ -216,9 +217,9 @@ func listWorktrees(root string) ([]worktreeEntry, error) {
 }
 
 func countRange(dir, rng string) (int, error) {
-	out, err := git(dir, "rev-list", "--count", rng)
+	out, err := repoGit(dir).Output("rev-list", "--count", rng)
 	if err != nil {
-		return 0, err
+		return 0, gitx.ShortError(err)
 	}
 	var n int
 	if _, err := fmt.Sscanf(strings.TrimSpace(out), "%d", &n); err != nil {

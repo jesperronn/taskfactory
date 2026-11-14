@@ -589,3 +589,20 @@ func TestRequeueCreatesMissingReadyDir(t *testing.T) {
 		t.Fatal("failed file still exists")
 	}
 }
+
+// TestCommitFailureTextNamesTheGitCommand pins the message Requeue returns when
+// git commit is rejected, now that the commit runs through gitx.
+func TestCommitFailureTextNamesTheGitCommand(t *testing.T) {
+	root := newProject(t, false)
+	writeEvidence(t, root, 2)
+	hook := filepath.Join(root, ".git", "hooks", "pre-commit")
+	writeFile(t, hook, "#!/bin/sh\necho rejected by test hook >&2\nexit 1\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Requeue(root, "TF-001", "ready")
+	want := "commit requeue of TF-001: git commit: exit status 1: rejected by test hook"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Requeue error = %v, want it to contain %q", err, want)
+	}
+}
