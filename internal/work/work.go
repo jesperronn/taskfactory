@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -17,6 +16,7 @@ import (
 	"taskfactory/internal/adapter/common"
 	"taskfactory/internal/adapter/omp"
 	"taskfactory/internal/adapter/pi"
+	"taskfactory/internal/gitx"
 	"taskfactory/internal/workprompt"
 )
 
@@ -306,22 +306,18 @@ func oneLine(s string) string {
 // reportHead prints the worker's commit when the worktree head moved past the
 // Claim base commit. It only reads. A failed read is not a refusal.
 func reportHead(out io.Writer, worktree, base string) {
-	head, err := gitOut(worktree, "rev-parse", "HEAD")
+	git := gitx.New(worktree).WithTrace(func(args []string) {
+		tracef("git -C %s %s", worktree, strings.Join(args, " "))
+	})
+	head, err := git.Head()
 	if err != nil || head == base {
 		return
 	}
-	info, err := gitOut(worktree, "log", "-1", "--format=%h %s")
+	info, err := git.Run("log", "-1", "--format=%h %s")
 	if err != nil {
 		return
 	}
 	fmt.Fprintf(out, "worker commit: %s\n", info)
-}
-
-func gitOut(dir string, args ...string) (string, error) {
-	tracef("git -C %s %s", dir, strings.Join(args, " "))
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	data, err := cmd.Output()
-	return strings.TrimSpace(string(data)), err
 }
 
 // Redact is redact for callers outside this package, such as --verbose output.
