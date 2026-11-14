@@ -461,3 +461,21 @@ func TestPromoteCreatesMissingReadyDir(t *testing.T) {
 		t.Fatalf("inbox file still present: %v", err)
 	}
 }
+
+// TestCommitFailureTextNamesTheGitCommand pins the message Promote returns when
+// git commit is rejected, now that the commit runs through gitx.
+func TestCommitFailureTextNamesTheGitCommand(t *testing.T) {
+	t.Parallel()
+	root := newRepo(t)
+	writeTask(t, root, "inbox", "TF-031-text.md", validTask("TF-031", "text"))
+	commitAll(t, root, "add proposal")
+	hook := filepath.Join(root, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho rejected by test hook >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Promote(root, "TF-031")
+	want := "commit promotion of TF-031: git commit: exit status 1: rejected by test hook"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Promote error = %v, want it to contain %q", err, want)
+	}
+}

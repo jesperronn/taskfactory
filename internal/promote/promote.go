@@ -3,16 +3,15 @@
 package promote
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
 
+	"taskfactory/internal/gitx"
 	"taskfactory/internal/paths"
 	"taskfactory/internal/statecommit"
 	"taskfactory/internal/taskvalidate"
@@ -111,9 +110,9 @@ func PromoteWith(projectRoot, id string, opts Options) (string, error) {
 		gitRoot = layout.State
 	}
 	if gitRoot != "" {
-		staged, err := git(gitRoot, "diff", "--cached", "--name-only")
+		staged, err := repoGit(gitRoot).Output("diff", "--cached", "--name-only")
 		if err != nil {
-			return "", fmt.Errorf("inspect index: %w", err)
+			return "", fmt.Errorf("inspect index: %w", gitx.ShortError(err))
 		}
 		if strings.TrimSpace(staged) != "" {
 			return "", fmt.Errorf("refusing to promote %s: the index already has staged paths; unstage them first", id)
@@ -184,13 +183,13 @@ func PromoteWith(projectRoot, id string, opts Options) (string, error) {
 		return readyRel, nil
 	}
 	stage := []string{readyRel}
-	if _, err := git(gitRoot, "ls-files", "--error-unmatch", "--", inboxRel); err == nil {
+	if tracked, err := repoGit(gitRoot).IsTracked(inboxRel); err == nil && tracked {
 		stage = []string{inboxRel, readyRel}
 	}
 	if err := commitPaths(gitRoot, id, stage); err != nil {
 		// Unstage only the promoted paths so the index matches HEAD again.
-		if _, resetErr := git(gitRoot, append([]string{"reset", "-q", "--"}, stage...)...); resetErr != nil {
-			err = errors.Join(err, fmt.Errorf("unstage promoted paths: %w", resetErr))
+		if _, resetErr := repoGit(gitRoot).Output(append([]string{"reset", "-q", "--"}, stage...)...); resetErr != nil {
+			err = errors.Join(err, fmt.Errorf("unstage promoted paths: %w", gitx.ShortError(resetErr)))
 		}
 		return "", restore(fmt.Errorf("commit promotion of %s: %w", id, err))
 	}
@@ -309,23 +308,18 @@ func findInboxFile(root, id string) (string, error) {
 // commitPaths stages the given paths and commits only their contents with
 // --only, so nothing else in the index or working tree is recorded.
 func commitPaths(root, id string, stage []string) error {
-	if _, err := git(root, append([]string{"add", "--all", "--"}, stage...)...); err != nil {
-		return err
+	if _, err := repoGit(root).Output(append([]string{"add", "--all", "--"}, stage...)...); err != nil {
+		return gitx.ShortError(err)
 	}
 	message := fmt.Sprintf("docs: promote %s to ready", id)
-	_, err := git(root, append([]string{"commit", "--quiet", "--only", "-m", message, "--"}, stage...)...)
-	return err
+	_, err := repoGit(root).Output(append([]string{"commit", "--quiet", "--only", "-m", message, "--"}, stage...)...)
+	return gitx.ShortError(err)
 }
 
-// git runs git with -C root and returns its stdout. Failures include stderr.
-func git(root string, args ...string) (string, error) {
-	tracef("git %s", strings.Join(args, " "))
-	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
-	}
-	return stdout.String(), nil
+// repoGit returns the gitx runner for root, traced for --verbose. Callers
+// pass its errors through gitx.ShortError, which keeps the first-argument text.
+func repoGit(root string) *gitx.Runner {
+	return gitx.New(root).WithTrace(func(args []string) {
+		tracef("git %s", strings.Join(args, " "))
+	})
 }
