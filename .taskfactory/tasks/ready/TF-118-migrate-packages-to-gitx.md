@@ -44,6 +44,15 @@ package's tests after each step.
   Fixtures keep `commit.gpgsign=false`.
 - If gitx lacks a primitive a caller needs, add it to gitx with a test.
 - Error text and exit codes stay identical; compare with the old wrappers.
+- The old wrappers differ in output and error format: some return untrimmed
+  stdout, some combined stdout and stderr, and the error text names either
+  the first argument or all arguments. gitx trims output and keeps stderr in
+  `gitx.Error`. Add a combined-output helper with a test, and make each
+  migrated caller format its error from the `gitx.Error` fields so its text
+  is unchanged. Add a test per caller that pins that text.
+- `gitx.RefExists`, `IsTracked` and `IsAncestor` return false with no error
+  on exit status 1. Check every caller that treated all errors alike.
+- Remove `claim.gitExitCode` and use `gitx.ExitCode`.
 - Run `gofmt`, `go vet` and `bin/lint` on the touched files.
 
 ## Success criteria
