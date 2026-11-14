@@ -4,12 +4,10 @@
 package statecommit
 
 import (
-	"bytes"
-	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"taskfactory/internal/gitx"
 	"taskfactory/internal/paths"
 )
 
@@ -19,7 +17,7 @@ func IsRepo(l paths.Layout) bool {
 	if !l.External() {
 		return false
 	}
-	out, err := Git(l.State, "rev-parse", "--path-format=absolute", "--show-toplevel")
+	out, err := gitx.New(l.State).Output("rev-parse", "--path-format=absolute", "--show-toplevel")
 	if err != nil {
 		return false
 	}
@@ -41,42 +39,32 @@ func GitRoot(l paths.Layout) string {
 
 // Tracked reports whether rel is tracked in the state repository.
 func Tracked(stateRoot, rel string) bool {
-	_, err := Git(stateRoot, "ls-files", "--error-unmatch", "--", rel)
-	return err == nil
+	tracked, err := gitx.New(stateRoot).IsTracked(rel)
+	return err == nil && tracked
 }
 
 // Staged returns the paths staged in the state repository's index.
 func Staged(stateRoot string) (string, error) {
-	out, err := Git(stateRoot, "diff", "--cached", "--name-only")
-	return strings.TrimSpace(out), err
+	out, err := gitx.New(stateRoot).Output("diff", "--cached", "--name-only")
+	return strings.TrimSpace(out), gitx.ShortError(err)
 }
 
 // Commit stages the given paths and commits only their contents. Each message
-// becomes one -m paragraph.
+// becomes one -m paragraph. Failures name the git command, as they always have.
 func Commit(stateRoot string, messages, stage []string) error {
-	if _, err := Git(stateRoot, append([]string{"add", "--all", "--"}, stage...)...); err != nil {
-		return err
+	git := gitx.New(stateRoot)
+	if _, err := git.Output(append([]string{"add", "--all", "--"}, stage...)...); err != nil {
+		return gitx.ShortError(err)
 	}
 	args := []string{"commit", "--quiet", "--only"}
 	for _, m := range messages {
 		args = append(args, "-m", m)
 	}
-	if _, err := Git(stateRoot, append(append(args, "--"), stage...)...); err != nil {
-		_, _ = Git(stateRoot, append([]string{"reset", "-q", "--"}, stage...)...)
-		return err
+	if _, err := git.Output(append(append(args, "--"), stage...)...); err != nil {
+		_, _ = git.Output(append([]string{"reset", "-q", "--"}, stage...)...)
+		return gitx.ShortError(err)
 	}
 	return nil
-}
-
-// Git runs git -C dir and returns stdout; failures include stderr.
-func Git(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
-	}
-	return stdout.String(), nil
 }
 
 func samePath(a, b string) bool {
