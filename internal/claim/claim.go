@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"taskfactory/internal/config"
+	"taskfactory/internal/gitx"
 	"taskfactory/internal/paths"
 	"taskfactory/internal/taskvalidate"
 )
@@ -183,10 +183,11 @@ func ClaimWith(projectRoot, id, owner string, opts Options) error {
 			return fmt.Errorf("inspect active task path %s: %w", activePath, err)
 		}
 		branch := "task/" + id
-		if _, err := runGit(projectRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
-			return fmt.Errorf("task %s branch %s already exists", id, branch)
-		} else if exit, ok := gitExitCode(err); !ok || exit != 1 {
+		git := claimGit(projectRoot)
+		if exists, err := git.RefExists("refs/heads/" + branch); err != nil {
 			return fmt.Errorf("check branch %s: %w", branch, err)
+		} else if exists {
+			return fmt.Errorf("task %s branch %s already exists", id, branch)
 		}
 		worktree := filepath.Join(cfg.Git.WorktreeRoot, id)
 		if _, err := os.Lstat(worktree); err == nil {
@@ -194,11 +195,10 @@ func ClaimWith(projectRoot, id, owner string, opts Options) error {
 		} else if !os.IsNotExist(err) {
 			return fmt.Errorf("inspect worktree path %s: %w", worktree, err)
 		}
-		base, err := runGit(projectRoot, "rev-parse", "--verify", "refs/heads/"+cfg.Git.BaseBranch+"^{commit}")
+		base, err := git.Verify("refs/heads/" + cfg.Git.BaseBranch + "^{commit}")
 		if err != nil {
 			return fmt.Errorf("resolve local %s commit refs/heads/%s: %w", cfg.Git.BaseBranch, cfg.Git.BaseBranch, err)
 		}
-		base = strings.TrimSpace(base)
 		if !regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`).MatchString(base) {
 			return fmt.Errorf("resolve local %s commit refs/heads/%s: Git returned invalid full object ID %q", cfg.Git.BaseBranch, cfg.Git.BaseBranch, base)
 		}
@@ -233,12 +233,12 @@ func ClaimWith(projectRoot, id, owner string, opts Options) error {
 		rollback := func(cause error) error {
 			var cleanup []error
 			if createdWorktree {
-				if _, e := runGit(projectRoot, "worktree", "remove", "--force", worktree); e != nil {
+				if e := git.WorktreeRemove(worktree, true); e != nil {
 					cleanup = append(cleanup, fmt.Errorf("remove created worktree %s: %w", worktree, e))
 				}
 			}
 			if createdBranch {
-				if _, e := runGit(projectRoot, "branch", "-D", branch); e != nil {
+				if e := git.BranchDelete(branch, true); e != nil {
 					cleanup = append(cleanup, fmt.Errorf("remove created branch %s: %w", branch, e))
 				}
 			}
@@ -247,11 +247,11 @@ func ClaimWith(projectRoot, id, owner string, opts Options) error {
 			}
 			return cause
 		}
-		if _, err := runGit(projectRoot, "branch", branch, base); err != nil {
+		if _, err := git.Run("branch", branch, base); err != nil {
 			return fmt.Errorf("create task branch %s from %s: %w", branch, base, err)
 		}
 		createdBranch = true
-		if _, err := runGit(projectRoot, "worktree", "add", worktree, branch); err != nil {
+		if err := git.WorktreeAdd(worktree, branch); err != nil {
 			return rollback(fmt.Errorf("create task worktree %s: %w", worktree, err))
 		}
 		createdWorktree = true
@@ -388,20 +388,9 @@ func findTaskPath(directory, id string) (string, error) {
 	return found, nil
 }
 
-func runGit(root string, args ...string) (string, error) {
-	tracef("git %s", strings.Join(args, " "))
-	command := exec.Command("git", append([]string{"-C", root}, args...)...)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(output)))
-	}
-	return string(output), nil
-}
-
-func gitExitCode(err error) (int, bool) {
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) {
-		return 0, false
-	}
-	return exit.ExitCode(), true
+// claimGit returns the gitx runner for the project, traced for --verbose.
+func claimGit(root string) *gitx.Runner {
+	return gitx.New(root).WithTrace(func(args []string) {
+		tracef("git %s", strings.Join(args, " "))
+	})
 }

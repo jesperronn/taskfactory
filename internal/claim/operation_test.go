@@ -312,3 +312,32 @@ func TestClaimCreatesMissingActiveDir(t *testing.T) {
 		t.Fatalf("active task missing after claim: %v", err)
 	}
 }
+
+// TestClaimGitErrorTextIsUnchanged pins the messages claim printed when git
+// failed, now that the git calls run through gitx.
+func TestClaimGitErrorTextIsUnchanged(t *testing.T) {
+	root := newGitProject(t, 4, "TF-001")
+	gitRun(t, root, "branch", "task/TF-001", "main")
+	err := Claim(root, "TF-001", "worker")
+	if err == nil || err.Error() != "task TF-001 branch task/TF-001 already exists" {
+		t.Fatalf("existing branch error = %v", err)
+	}
+	gitRun(t, root, "branch", "-D", "task/TF-001")
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\ncase \"$*\" in *\"worktree add\"*) echo injected-worktree-failure >&2; exit 42;; esac\nexec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	worktree := filepath.Join(realPath(t, root), ".taskfactory", "worktrees", "TF-001")
+	want := "create task worktree " + worktree + ": git worktree add " + worktree + " task/TF-001: exit status 42: injected-worktree-failure"
+	err = Claim(root, "TF-001", "worker")
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("worktree add error = %q, want prefix %q", err, want)
+	}
+}
