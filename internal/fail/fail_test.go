@@ -468,3 +468,21 @@ func TestFailCreatesMissingFailedDir(t *testing.T) {
 		t.Fatalf("failed file missing: %v", err)
 	}
 }
+
+// TestCommitFailureTextNamesTheGitCommand pins the message fail returns when
+// git commit is rejected, now that the commit runs through gitx.
+func TestCommitFailureTextNamesTheGitCommand(t *testing.T) {
+	t.Parallel()
+	root := newProject(t, true)
+	writeEvidence(t, root, "FAILED")
+	hook := filepath.Join(root, ".git", "hooks", "pre-commit")
+	writeFile(t, hook, "#!/bin/sh\necho rejected by test hook >&2\nexit 1\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Fail(root, "TF-001", Options{Outcome: "FAILED"})
+	want := "commit failure of TF-001: git commit: exit status 1: rejected by test hook"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want it to contain %q", err, want)
+	}
+}

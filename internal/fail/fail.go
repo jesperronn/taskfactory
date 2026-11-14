@@ -4,16 +4,15 @@
 package fail
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
 
+	"taskfactory/internal/gitx"
 	"taskfactory/internal/paths"
 	"taskfactory/internal/statecommit"
 	"taskfactory/internal/taskvalidate"
@@ -191,9 +190,9 @@ func FailWith(projectRoot, id string, opts Options, common CommonOptions) (strin
 		gitRoot = layout.State
 	}
 	if gitRoot != "" {
-		staged, err := git(gitRoot, "diff", "--cached", "--name-only")
+		staged, err := repoGit(gitRoot).Output("diff", "--cached", "--name-only")
 		if err != nil {
-			return "", fmt.Errorf("inspect index: %w", err)
+			return "", fmt.Errorf("inspect index: %w", gitx.ShortError(err))
 		}
 		if strings.TrimSpace(staged) != "" {
 			return "", fmt.Errorf("refusing to fail %s: the index already has staged paths; unstage them first", id)
@@ -272,8 +271,8 @@ func FailWith(projectRoot, id string, opts Options, common CommonOptions) (strin
 	}
 	if err := commitPaths(gitRoot, id, stagePaths, opts); err != nil {
 		// Unstage only the moved paths so the index matches HEAD again.
-		if _, resetErr := git(gitRoot, append([]string{"reset", "-q", "--"}, stagePaths...)...); resetErr != nil {
-			err = errors.Join(err, fmt.Errorf("unstage failed paths: %w", resetErr))
+		if _, resetErr := repoGit(gitRoot).Output(append([]string{"reset", "-q", "--"}, stagePaths...)...); resetErr != nil {
+			err = errors.Join(err, fmt.Errorf("unstage failed paths: %w", gitx.ShortError(resetErr)))
 		}
 		return "", restore(fmt.Errorf("commit failure of %s: %w", id, err))
 	}
@@ -310,10 +309,10 @@ func checkEvidence(root, id string, opts Options) error {
 // addition are staged. When neither is tracked the move cannot be committed
 // correctly, so the command is refused before anything changes.
 func lifecyclePaths(root, id, activeRel, failedRel, readyRel string) ([]string, error) {
-	if _, err := git(root, "ls-files", "--error-unmatch", "--", activeRel); err == nil {
+	if tracked, err := repoGit(root).IsTracked(activeRel); err == nil && tracked {
 		return []string{activeRel, failedRel}, nil
 	}
-	if _, err := git(root, "ls-files", "--error-unmatch", "--", readyRel); err == nil {
+	if tracked, err := repoGit(root).IsTracked(readyRel); err == nil && tracked {
 		return []string{readyRel, failedRel}, nil
 	}
 	return nil, fmt.Errorf("refusing to fail %s: neither %s nor %s is tracked in HEAD, so the lifecycle deletion cannot be committed", id, activeRel, readyRel)
@@ -358,26 +357,21 @@ func findActiveFile(root, id string) (string, error) {
 // commitPaths stages the given paths and commits only their contents with
 // --only. The reason, when given, becomes the body of the commit message.
 func commitPaths(root, id string, stage []string, opts Options) error {
-	if _, err := git(root, append([]string{"add", "--all", "--"}, stage...)...); err != nil {
-		return err
+	if _, err := repoGit(root).Output(append([]string{"add", "--all", "--"}, stage...)...); err != nil {
+		return gitx.ShortError(err)
 	}
 	args := []string{"commit", "--quiet", "--only", "-m", fmt.Sprintf("docs: mark %s failed", id)}
 	if opts.ReasonSet {
 		args = append(args, "-m", opts.Reason)
 	}
-	_, err := git(root, append(append(args, "--"), stage...)...)
-	return err
+	_, err := repoGit(root).Output(append(append(args, "--"), stage...)...)
+	return gitx.ShortError(err)
 }
 
-// git runs git with -C root and returns its stdout. Failures include stderr.
-func git(root string, args ...string) (string, error) {
-	tracef("git %s", strings.Join(args, " "))
-	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
-	}
-	return stdout.String(), nil
+// repoGit returns the gitx runner for root, traced for --verbose. Callers
+// pass its errors through gitx.ShortError, which keeps the first-argument text.
+func repoGit(root string) *gitx.Runner {
+	return gitx.New(root).WithTrace(func(args []string) {
+		tracef("git %s", strings.Join(args, " "))
+	})
 }
