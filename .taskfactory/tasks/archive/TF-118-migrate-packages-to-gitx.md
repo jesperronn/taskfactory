@@ -82,3 +82,11 @@ Check: bin/lint
 Run each check from the repository root and report its exact command and exit
 code. Report the grep counts before and after. State which tests were
 unchanged by listing `git diff --stat` for `*_test.go` files.
+
+## Claim
+
+Owner: haiku-worker-118
+Branch: task/TF-118
+Worktree: /Users/jesper/src/taskfactory/.taskfactory/worktrees/TF-118
+Base commit: 5886f044bd10dae2630072824eb7f6b6ae4587e3
+Started at: 2026-11-14T11:47:54Z
