@@ -71,3 +71,19 @@ Check: bin/lint
 Run each check from the repository root and report its exact command and exit
 code. Paste the three before and three after timings with the CPU-time ratio
 and the list of converted tests.
+
+## Claim
+
+Owner: haiku-worker-119
+Branch: task/TF-119
+Worktree: /Users/jesper/src/taskfactory/.taskfactory/worktrees/TF-119
+Base commit: 81ed3f220816a7927f9480deb340c0f5cb38c280
+Started at: 2026-11-14T12:04:56Z
+
+## Closure
+
+Dropped by the owner and not merged. The worker built a fake git adapter and
+converted 17 tests, but the measured gain was small: about 9% less CPU
+(median 151.1 s before, 136.8 s after) over three runs each, within load
+noise, and 17 of the 30 required tests were converted. The internal/gitx
+extraction itself landed in TF-117 and TF-118.
