@@ -2,6 +2,11 @@ package gitx
 
 import (
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -467,5 +472,78 @@ func TestShortErrorAndUnderlying(t *testing.T) {
 	plain := errors.New("plain")
 	if ShortError(plain) != plain || Underlying(plain) != plain {
 		t.Fatal("non-git errors must pass through unchanged")
+	}
+}
+
+// productGoFiles lists the non-test Go files under cmd and internal, outside
+// the gitx package, relative to the repository root.
+func productGoFiles(t *testing.T) []string {
+	t.Helper()
+	root := filepath.Join("..", "..")
+	var files []string
+	for _, dir := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if d.Name() == "gitx" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+				files = append(files, path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return files
+}
+
+// TestNoRawGitExec fails when product code outside gitx starts git itself. It
+// runs the same match as: grep -rn --include=*.go --exclude=*_test.go
+// 'exec.Command("git"' cmd internal --exclude-dir=gitx
+func TestNoRawGitExec(t *testing.T) {
+	var hits []string
+	for _, path := range productGoFiles(t) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, `exec.Command("git"`) {
+				hits = append(hits, fmt.Sprintf("%s:%d", path, i+1))
+			}
+		}
+	}
+	if len(hits) > 0 {
+		t.Fatalf("product code runs git outside internal/gitx:\n%s", strings.Join(hits, "\n"))
+	}
+}
+
+// TestNoPrivateGitWrapper fails when a non-test file outside gitx declares one
+// of the helpers that used to wrap git.
+func TestNoPrivateGitWrapper(t *testing.T) {
+	banned := map[string]bool{"runGit": true, "git": true, "gitOut": true, "gitOutputErr": true, "gitExitCode": true}
+	fset := token.NewFileSet()
+	var hits []string
+	for _, path := range productGoFiles(t) {
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if ok && fn.Recv == nil && banned[fn.Name.Name] {
+				hits = append(hits, path+": func "+fn.Name.Name)
+			}
+		}
+	}
+	if len(hits) > 0 {
+		t.Fatalf("private git wrappers remain:\n%s", strings.Join(hits, "\n"))
 	}
 }
