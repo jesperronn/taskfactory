@@ -76,3 +76,11 @@ Check: bin/lint
 Run each check from the repository root and report its exact command and exit
 code. Also run `go test ./... -count=1` and report that it passes unchanged,
 since no other package is edited. Paste the output excerpt for C1 and C2.
+
+## Claim
+
+Owner: haiku-worker-117
+Branch: task/TF-117
+Worktree: /Users/jesper/src/taskfactory/.taskfactory/worktrees/TF-117
+Base commit: f51cd6f1b953729ca8a27116125306d70d98994d
+Started at: 2026-11-14T11:40:31Z
