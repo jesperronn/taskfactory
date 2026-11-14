@@ -27,8 +27,9 @@ took 62s wall (user 50s, sys 100s), led by `internal/integrate` 57s,
 the median of each with the machine load. Wall time on a loaded machine
 varies, so state the bound as the ratio of per-package CPU time
 (`user` plus `sys`) before and after, and a count of tests converted.
-`TestFakeAdoptedInThreePackages` fails when fewer than three test files
-import `gitxtest`. Do not claim a wall-time target that the measurement
+`TestFakeAdoptedInThreePackages` fails when fewer than three packages
+have test files that import `gitxtest`, or when fewer than 30 tests in
+all use the fake instead of real git. Do not claim a wall-time target that the measurement
 does not show.
 
 ## Constraints
@@ -53,7 +54,7 @@ Check: go test ./internal/gitx/... -run TestFakeImplementsGit -count=1
 
 Check: go test ./internal/gitx -run TestNoRawGitExec -count=1
 
-### C3: tests in at least three files use the fake instead of real git
+### C3: tests in at least three packages use the fake, at least 30 in all
 
 Check: go test ./internal/gitx -run TestFakeAdoptedInThreePackages -count=1
 

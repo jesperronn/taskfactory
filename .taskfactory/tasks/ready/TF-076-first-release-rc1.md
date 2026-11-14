@@ -18,10 +18,11 @@ release"), then the owner runs it. Owner-performed steps are marked as such:
 
 1. (Worker) Run `bin/release v1.0.0-rc.1` as a dry run on a clean main and
    record the output.
-2. (Owner) Set `tag.gpgSign` to true in the git config, or decide to use
-   `--allow-unsigned`.
+2. (Owner) Nothing to configure: the release script does not require tag
+   signing, so the tag is created as the owner's git config says (TF-120).
 3. (Owner) Run `bin/release v1.0.0-rc.1 --tag`, review, then push the tag
    (`git push origin v1.0.0-rc.1`) or use `--publish`. Never both paths.
+   The owner picks the time.
 4. (Owner) Check the Actions run and the release page: GitHub marks it a
    prerelease, it lists four binary archives, the skill archive and
    `SHA256SUMS`, and the checksums verify.
