@@ -392,3 +392,80 @@ func TestNoSigningOverride(t *testing.T) {
 		t.Fatal("found no non-test Go files to check")
 	}
 }
+
+func TestOutputIsUntrimmed(t *testing.T) {
+	dir := newRepo(t)
+	out, err := New(dir).Output("rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := headOf(t, dir, "HEAD") + "\n"; out != want {
+		t.Fatalf("Output = %q, want the raw stdout %q", out, want)
+	}
+}
+
+func TestCombinedKeepsStdoutAndStderr(t *testing.T) {
+	dir := newRepo(t)
+	// Nothing is staged, so commit prints its message on stdout and exits 1.
+	out, err := New(dir).Combined("commit", "-m", "empty")
+	if err == nil {
+		t.Fatal("Combined of an empty commit returned no error")
+	}
+	if !strings.Contains(out, "nothing to commit") {
+		t.Fatalf("Combined output = %q, want git's stdout message", out)
+	}
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error is %T, want *Error", err)
+	}
+	if !strings.Contains(gerr.Stderr, "nothing to commit") || strings.HasSuffix(gerr.Stderr, "\n") {
+		t.Fatalf("Stderr = %q, want the trimmed combined output", gerr.Stderr)
+	}
+	if got, want := err.Error(), "git commit -m empty: exit status 1: "+gerr.Stderr; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	ok, err := New(dir).Combined("rev-parse", "HEAD")
+	if err != nil || ok != headOf(t, dir, "HEAD")+"\n" {
+		t.Fatalf("Combined success = %q, %v", ok, err)
+	}
+}
+
+func TestWithTraceSeesEveryCommand(t *testing.T) {
+	dir := newRepo(t)
+	var seen [][]string
+	g := New(dir).WithTrace(func(args []string) { seen = append(seen, args) })
+	if _, err := g.Run("rev-parse", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Combined("status", "--porcelain"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(dir).Run("rev-parse", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || strings.Join(seen[0], " ") != "rev-parse HEAD" || strings.Join(seen[1], " ") != "status --porcelain" {
+		t.Fatalf("trace = %q, want the two traced commands only", seen)
+	}
+}
+
+func TestShortErrorAndUnderlying(t *testing.T) {
+	dir := newRepo(t)
+	_, err := New(dir).Run("rev-parse", "--verify", "refs/heads/missing")
+	if err == nil {
+		t.Fatal("missing ref returned no error")
+	}
+	short := ShortError(err)
+	if !strings.HasPrefix(short.Error(), "git rev-parse: exit status ") {
+		t.Fatalf("ShortError = %q, want the first argument only", short.Error())
+	}
+	if code, ok := ExitCode(short); !ok || code == 0 {
+		t.Fatalf("ExitCode through ShortError = %d, %v", code, ok)
+	}
+	if got := Underlying(err).Error(); !strings.HasPrefix(got, "exit status ") {
+		t.Fatalf("Underlying = %q, want the exit status", got)
+	}
+	plain := errors.New("plain")
+	if ShortError(plain) != plain || Underlying(plain) != plain {
+		t.Fatal("non-git errors must pass through unchanged")
+	}
+}

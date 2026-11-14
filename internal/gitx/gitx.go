@@ -57,7 +57,8 @@ type Git interface {
 
 // Runner runs git in one directory. Build it with New.
 type Runner struct {
-	dir string
+	dir   string
+	trace func(args []string)
 }
 
 var _ Git = (*Runner)(nil)
@@ -95,9 +96,25 @@ func ExitCode(err error) (int, bool) {
 	return exit.ExitCode(), true
 }
 
+// WithTrace returns a copy of r that calls fn with the arguments of every git
+// command before it runs. Product code uses it to write --verbose lines.
+func (r *Runner) WithTrace(fn func(args []string)) *Runner {
+	c := *r
+	c.trace = fn
+	return &c
+}
+
+// command builds git -C dir args and reports the arguments to the trace hook.
+func (r *Runner) command(args ...string) *exec.Cmd {
+	if r.trace != nil {
+		r.trace(args)
+	}
+	return exec.Command("git", append([]string{"-C", r.dir}, args...)...)
+}
+
 // output runs git and returns its raw stdout. Failures are *Error values.
 func (r *Runner) output(args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append([]string{"-C", r.dir}, args...)...)
+	cmd := r.command(args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -111,6 +128,45 @@ func (r *Runner) output(args ...string) ([]byte, error) {
 func (r *Runner) Run(args ...string) (string, error) {
 	out, err := r.output(args...)
 	return strings.TrimSpace(string(out)), err
+}
+
+// Output runs git and returns its stdout exactly as git wrote it, without
+// trimming. Failures are *Error values carrying the trimmed stderr.
+func (r *Runner) Output(args ...string) (string, error) {
+	out, err := r.output(args...)
+	return string(out), err
+}
+
+// Combined runs git and returns its stdout and stderr together, exactly as
+// git wrote them, without trimming. A failure is an *Error whose Stderr holds
+// the trimmed combined output.
+func (r *Runner) Combined(args ...string) (string, error) {
+	out, err := r.command(args...).CombinedOutput()
+	if err != nil {
+		return string(out), &Error{Args: args, Err: err, Stderr: strings.TrimSpace(string(out))}
+	}
+	return string(out), nil
+}
+
+// ShortError restates a *Error as "git <first argument>: <err>: <stderr>",
+// the form some packages printed before they used gitx. The underlying error
+// stays reachable with errors.Is and errors.As. Other errors pass through.
+func ShortError(err error) error {
+	var gerr *Error
+	if !errors.As(err, &gerr) || len(gerr.Args) == 0 {
+		return err
+	}
+	return fmt.Errorf("git %s: %w: %s", gerr.Args[0], gerr.Err, gerr.Stderr)
+}
+
+// Underlying returns the error a *Error wraps, such as the exit status without
+// the git command text. Other errors are returned unchanged.
+func Underlying(err error) error {
+	var gerr *Error
+	if errors.As(err, &gerr) {
+		return gerr.Err
+	}
+	return err
 }
 
 // TopLevel returns the absolute top-level directory of the working tree.
