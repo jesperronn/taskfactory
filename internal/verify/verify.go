@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"taskfactory/internal/config"
+	"taskfactory/internal/gitx"
 	"taskfactory/internal/paths"
 	"taskfactory/internal/taskvalidate"
 	"taskfactory/internal/ui"
@@ -148,7 +149,7 @@ func VerifyWith(root, id string, opts Options) (result Result, runErr error) {
 	if _, err := os.Stat(worktree); err != nil {
 		return Result{}, fmt.Errorf("task %s worktree %s is unavailable: %w", id, worktree, err)
 	}
-	top, err := git(worktree, "rev-parse", "--show-toplevel")
+	top, err := repoGit(worktree).Run("rev-parse", "--show-toplevel")
 	canonicalTop, topErr := filepath.EvalSymlinks(top)
 	canonicalWorktree, worktreeErr := filepath.EvalSymlinks(worktree)
 	if err != nil || topErr != nil || worktreeErr != nil || filepath.Clean(canonicalTop) != filepath.Clean(canonicalWorktree) {
@@ -157,14 +158,14 @@ func VerifyWith(root, id string, opts Options) (result Result, runErr error) {
 	if err := ensureClaimedWorktree(root, canonicalWorktree, branch); err != nil {
 		return Result{}, fmt.Errorf("task %s: %w", id, err)
 	}
-	actualBranch, err := git(worktree, "branch", "--show-current")
+	actualBranch, err := repoGit(worktree).CurrentBranch()
 	if err != nil || actualBranch != branch {
 		return Result{}, fmt.Errorf("task %s worktree branch %q does not match claimed branch %q", id, actualBranch, branch)
 	}
-	if _, err := git(worktree, "cat-file", "-e", base+"^{commit}"); err != nil {
+	if _, err := repoGit(worktree).Run("cat-file", "-e", base+"^{commit}"); err != nil {
 		return Result{}, fmt.Errorf("task %s base commit %s is unavailable in worktree", id, base)
 	}
-	resultCommit, resultErr := git(worktree, "rev-parse", "HEAD")
+	resultCommit, resultErr := repoGit(worktree).Head()
 	if resultErr != nil || resultCommit == base {
 		resultCommit = ""
 	}
@@ -341,17 +342,16 @@ func parseCriteria(lines []string) []struct{ id, command string } {
 	}
 	return out
 }
-func git(dir string, args ...string) (string, error) {
-	tracef("git %s", strings.Join(args, " "))
-	b, e := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
-	if e != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), e, strings.TrimSpace(string(b)))
-	}
-	return strings.TrimSpace(string(b)), nil
+
+// repoGit returns the gitx runner for dir, traced for --verbose.
+func repoGit(dir string) *gitx.Runner {
+	return gitx.New(dir).WithTrace(func(args []string) {
+		tracef("git %s", strings.Join(args, " "))
+	})
 }
 
 func ensureClaimedWorktree(root, path, branch string) error {
-	out, err := git(root, "worktree", "list", "--porcelain")
+	out, err := repoGit(root).WorktreeList()
 	if err != nil {
 		return fmt.Errorf("list repository worktrees: %w", err)
 	}
@@ -373,23 +373,18 @@ func ensureClaimedWorktree(root, path, branch string) error {
 	return fmt.Errorf("claimed path %s and branch %s are not a registered worktree", path, branch)
 }
 func changedFiles(dir, base string) ([]string, error) {
-	tracef("git diff --name-only -z %s --", base)
-	tracef("git ls-files --others --exclude-standard -z")
-	a, e := exec.Command("git", "-C", dir, "diff", "--name-only", "-z", base, "--").Output()
+	git := repoGit(dir)
+	a, e := git.ChangedFiles(base)
 	if e != nil {
-		return nil, fmt.Errorf("list changed files: %w", e)
+		return nil, fmt.Errorf("list changed files: %w", gitx.Underlying(e))
 	}
-	b, e := exec.Command("git", "-C", dir, "ls-files", "--others", "--exclude-standard", "-z").Output()
+	b, e := git.UntrackedFiles()
 	if e != nil {
-		return nil, fmt.Errorf("list untracked files: %w", e)
+		return nil, fmt.Errorf("list untracked files: %w", gitx.Underlying(e))
 	}
 	set := map[string]bool{}
-	for _, raw := range [][]byte{a, b} {
-		for _, v := range bytes.Split(raw, []byte{0}) {
-			if len(v) > 0 {
-				set[filepath.ToSlash(string(v))] = true
-			}
-		}
+	for _, v := range append(a, b...) {
+		set[filepath.ToSlash(v)] = true
 	}
 	out := make([]string, 0, len(set))
 	for v := range set {

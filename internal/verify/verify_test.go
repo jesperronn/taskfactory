@@ -450,3 +450,12 @@ func quoteList(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 func bytesLine(data []byte) []byte { return []byte(strings.SplitN(string(data), "\n", 2)[0]) }
+
+// TestChangedFilesErrorTextIsUnchanged pins the message verify printed when
+// git could not list changed files, now that the call runs through gitx.
+func TestChangedFilesErrorTextIsUnchanged(t *testing.T) {
+	_, err := changedFiles(t.TempDir(), "HEAD")
+	if err == nil || !strings.HasPrefix(err.Error(), "list changed files: exit status ") {
+		t.Fatalf("changedFiles error = %v", err)
+	}
+}
