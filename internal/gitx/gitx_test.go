@@ -1,0 +1,394 @@
+package gitx
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"taskfactory/internal/testgit"
+)
+
+// newRepo returns a repository whose main branch has one commit holding a.txt.
+// The fixture sets its own identity and keeps commit.gpgsign false.
+func newRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := testgit.Init(dir, "user.name", "Test Worker", "user.email", "worker@example.invalid", "commit.gpgsign", "false"); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, dir, "a.txt", "one\n", "init")
+	return dir
+}
+
+// commitFile writes content to name, stages it and commits it with message.
+func commitFile(t *testing.T, dir, name, content, message string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := testgit.Git(dir, "add", "--", name); err != nil {
+		t.Fatal(err)
+	}
+	if err := testgit.Git(dir, "commit", "-q", "-m", message); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// headOf returns the commit named by rev, read with a plain git call.
+func headOf(t *testing.T, dir, rev string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", dir, "rev-parse", rev).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestRunnerImplementsGit(t *testing.T) {
+	dir := newRepo(t)
+	var g Git = New(dir)
+	head, err := g.Head()
+	if err != nil {
+		t.Fatalf("Head: %v", err)
+	}
+	if want := headOf(t, dir, "HEAD"); head != want {
+		t.Fatalf("Head = %q, want %q", head, want)
+	}
+}
+
+func TestRunTrimsOutput(t *testing.T) {
+	dir := newRepo(t)
+	out, err := New(dir).Run("rev-parse", "--verify", "refs/heads/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != headOf(t, dir, "HEAD") {
+		t.Fatalf("Run = %q, want the trimmed HEAD commit", out)
+	}
+}
+
+func TestRunErrorKeepsArgsStderrAndExitCode(t *testing.T) {
+	dir := newRepo(t)
+	_, err := New(dir).Run("rev-parse", "--verify", "refs/heads/missing")
+	if err == nil {
+		t.Fatal("Run on a missing ref returned no error")
+	}
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error is %T, want *Error", err)
+	}
+	if got := strings.Join(gerr.Args, " "); got != "rev-parse --verify refs/heads/missing" {
+		t.Fatalf("Args = %q", got)
+	}
+	if gerr.Stderr == "" {
+		t.Fatal("Stderr is empty; want git's message")
+	}
+	if !strings.HasPrefix(err.Error(), "git rev-parse --verify refs/heads/missing: exit status ") {
+		t.Fatalf("Error() = %q", err.Error())
+	}
+	code, ok := ExitCode(err)
+	if !ok || code == 0 {
+		t.Fatalf("ExitCode = %d, %v; want a non-zero status", code, ok)
+	}
+}
+
+func TestExitCodeOfPlainErrors(t *testing.T) {
+	if code, ok := ExitCode(nil); ok || code != 0 {
+		t.Fatalf("ExitCode(nil) = %d, %v", code, ok)
+	}
+	if code, ok := ExitCode(errors.New("plain")); ok || code != 0 {
+		t.Fatalf("ExitCode(plain) = %d, %v", code, ok)
+	}
+}
+
+func TestTopLevel(t *testing.T) {
+	dir := newRepo(t)
+	got, err := New(dir).TopLevel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotResolved, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotResolved != want {
+		t.Fatalf("TopLevel = %q, want %q", got, want)
+	}
+}
+
+func TestHeadAndVerify(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	head, err := g.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(head) != 40 {
+		t.Fatalf("Head = %q, want a full object name", head)
+	}
+	verified, err := g.Verify("refs/heads/main^{commit}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified != head {
+		t.Fatalf("Verify = %q, want %q", verified, head)
+	}
+	if _, err := g.Verify("refs/heads/missing^{commit}"); err == nil {
+		t.Fatal("Verify of a missing ref returned no error")
+	}
+}
+
+func TestRefExists(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	ok, err := g.RefExists("refs/heads/main")
+	if err != nil || !ok {
+		t.Fatalf("RefExists(main) = %v, %v; want true, nil", ok, err)
+	}
+	ok, err = g.RefExists("refs/heads/missing")
+	if err != nil || ok {
+		t.Fatalf("RefExists(missing) = %v, %v; want false, nil", ok, err)
+	}
+}
+
+func TestIsTracked(t *testing.T) {
+	dir := newRepo(t)
+	if err := os.WriteFile(filepath.Join(dir, "loose.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := New(dir)
+	ok, err := g.IsTracked("a.txt")
+	if err != nil || !ok {
+		t.Fatalf("IsTracked(a.txt) = %v, %v; want true, nil", ok, err)
+	}
+	ok, err = g.IsTracked("loose.txt")
+	if err != nil || ok {
+		t.Fatalf("IsTracked(loose.txt) = %v, %v; want false, nil", ok, err)
+	}
+}
+
+func TestCurrentBranch(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	branch, err := g.CurrentBranch()
+	if err != nil || branch != "main" {
+		t.Fatalf("CurrentBranch = %q, %v; want main", branch, err)
+	}
+	if err := testgit.Git(dir, "checkout", "-q", "--detach"); err != nil {
+		t.Fatal(err)
+	}
+	branch, err = g.CurrentBranch()
+	if err != nil || branch != "" {
+		t.Fatalf("CurrentBranch when detached = %q, %v; want empty", branch, err)
+	}
+}
+
+func TestPorcelain(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	out, err := g.Porcelain()
+	if err != nil || out != "" {
+		t.Fatalf("Porcelain on a clean tree = %q, %v", out, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = g.Porcelain()
+	if err != nil || out != "?? new.txt" {
+		t.Fatalf("Porcelain = %q, %v; want ?? new.txt", out, err)
+	}
+	out, err = g.Porcelain("a.txt")
+	if err != nil || out != "" {
+		t.Fatalf("Porcelain limited to a.txt = %q, %v; want empty", out, err)
+	}
+}
+
+func TestWorktreeAddListRemovePrune(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	if err := testgit.Git(dir, "branch", "feature", "main"); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := g.WorktreeAdd(wt, "feature"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	list, err := g.WorktreeList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(list, "branch refs/heads/feature") {
+		t.Fatalf("WorktreeList missing feature:\n%s", list)
+	}
+	if err := g.WorktreeRemove(wt, false); err != nil {
+		t.Fatalf("WorktreeRemove: %v", err)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("worktree directory still exists: %v", err)
+	}
+	if err := g.WorktreePrune(); err != nil {
+		t.Fatalf("WorktreePrune: %v", err)
+	}
+}
+
+func TestWorktreeRemoveForceDropsDirtyWorktree(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	if err := testgit.Git(dir, "branch", "feature", "main"); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := g.WorktreeAdd(wt, "feature"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "dirty.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.WorktreeRemove(wt, false); err == nil {
+		t.Fatal("WorktreeRemove without force removed a dirty worktree")
+	}
+	if err := g.WorktreeRemove(wt, true); err != nil {
+		t.Fatalf("WorktreeRemove with force: %v", err)
+	}
+}
+
+func TestBranchDelete(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	if err := testgit.Git(dir, "branch", "soft", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.BranchDelete("soft", false); err != nil {
+		t.Fatalf("BranchDelete -d: %v", err)
+	}
+	if ok, _ := g.RefExists("refs/heads/soft"); ok {
+		t.Fatal("soft still exists after -d")
+	}
+	if err := testgit.Git(dir, "branch", "hard", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.BranchDelete("hard", true); err != nil {
+		t.Fatalf("BranchDelete -D: %v", err)
+	}
+	if err := g.BranchDelete("hard", true); err == nil {
+		t.Fatal("BranchDelete of a missing branch returned no error")
+	}
+}
+
+func TestIsAncestor(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	base := headOf(t, dir, "HEAD")
+	if err := testgit.Git(dir, "checkout", "-q", "-b", "feature"); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, dir, "b.txt", "two\n", "feature")
+	feature := headOf(t, dir, "HEAD")
+
+	ok, err := g.IsAncestor(base, feature)
+	if err != nil || !ok {
+		t.Fatalf("IsAncestor(base, feature) = %v, %v; want true, nil", ok, err)
+	}
+	ok, err = g.IsAncestor(feature, base)
+	if err != nil || ok {
+		t.Fatalf("IsAncestor(feature, base) = %v, %v; want false, nil", ok, err)
+	}
+	if _, err := g.IsAncestor("refs/heads/missing", feature); err == nil {
+		t.Fatal("IsAncestor with a missing revision returned no error")
+	}
+}
+
+func TestFFMerge(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	if err := testgit.Git(dir, "checkout", "-q", "-b", "feature"); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, dir, "b.txt", "two\n", "feature")
+	feature := headOf(t, dir, "HEAD")
+	if err := testgit.Git(dir, "checkout", "-q", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.FFMerge("feature"); err != nil {
+		t.Fatalf("FFMerge: %v", err)
+	}
+	if head, _ := g.Head(); head != feature {
+		t.Fatalf("after FFMerge HEAD = %q, want %q", head, feature)
+	}
+
+	if err := testgit.Git(dir, "checkout", "-q", "-b", "diverged"); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, dir, "c.txt", "three\n", "diverged")
+	if err := testgit.Git(dir, "checkout", "-q", "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, dir, "d.txt", "four\n", "main moves")
+	if _, err := g.FFMerge("diverged"); err == nil {
+		t.Fatal("FFMerge of a diverged branch returned no error")
+	}
+}
+
+func TestChangedAndUntrackedFiles(t *testing.T) {
+	dir := newRepo(t)
+	g := New(dir)
+	base := headOf(t, dir, "HEAD")
+	commitFile(t, dir, "a.txt", "changed\n", "edit a")
+	commitFile(t, dir, "b.txt", "new\n", "add b")
+	if err := os.WriteFile(filepath.Join(dir, "u.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := g.ChangedFiles(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(changed, ","); got != "a.txt,b.txt" {
+		t.Fatalf("ChangedFiles = %q, want a.txt,b.txt", got)
+	}
+	untracked, err := g.UntrackedFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(untracked, ","); got != "u.txt" {
+		t.Fatalf("UntrackedFiles = %q, want u.txt", got)
+	}
+	if _, err := g.ChangedFiles("refs/heads/missing"); err == nil {
+		t.Fatal("ChangedFiles with a missing base returned no error")
+	}
+}
+
+func TestNoSigningOverride(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	banned := []string{"no-gpg-sign", "gpgsign"}
+	checked := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		checked++
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, word := range banned {
+			if strings.Contains(string(data), word) {
+				t.Errorf("%s contains %q; gitx must never override signing", name, word)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("found no non-test Go files to check")
+	}
+}
