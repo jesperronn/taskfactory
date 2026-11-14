@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"taskfactory/internal/claim"
 	"taskfactory/internal/config"
 	"taskfactory/internal/fail"
+	"taskfactory/internal/gitx"
 	"taskfactory/internal/integrate"
 	"taskfactory/internal/newtask"
 	"taskfactory/internal/paths"
@@ -1243,12 +1243,11 @@ func projectRoot() (string, error) {
 		return "", fmt.Errorf("determine current directory: %w", err)
 	}
 	verbosef("git -C %s rev-parse --path-format=absolute --show-toplevel", cwd)
-	command := exec.Command("git", "-C", cwd, "rev-parse", "--path-format=absolute", "--show-toplevel")
-	output, err := command.Output()
+	output, err := gitx.New(cwd).Output("rev-parse", "--path-format=absolute", "--show-toplevel")
 	if err != nil {
 		return "", fmt.Errorf("current directory is not inside a Git working tree")
 	}
-	rootValue := filepath.Clean(strings.TrimSuffix(string(output), "\n"))
+	rootValue := filepath.Clean(strings.TrimSuffix(output, "\n"))
 	root, err := filepath.Abs(rootValue)
 	if err == nil {
 		root, err = filepath.EvalSymlinks(root)
@@ -1365,15 +1364,14 @@ func initializeProject(target string, dryRunOn bool, out dryRun) error {
 		}
 	}
 	verbosef("git -C %s rev-parse --path-format=absolute --show-toplevel", dir)
-	command := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel")
-	output, err := command.Output()
+	output, err := gitx.New(dir).Output("rev-parse", "--path-format=absolute", "--show-toplevel")
 	if err != nil {
 		if target == "" {
 			return fmt.Errorf("current directory is not inside a Git working tree")
 		}
 		return fmt.Errorf("path %s is not inside a Git working tree", target)
 	}
-	root := filepath.Clean(strings.TrimSuffix(string(output), "\n"))
+	root := filepath.Clean(strings.TrimSuffix(output, "\n"))
 	root, _ = filepath.Abs(root)
 	if root == "" {
 		return fmt.Errorf("Git returned an empty project root")
