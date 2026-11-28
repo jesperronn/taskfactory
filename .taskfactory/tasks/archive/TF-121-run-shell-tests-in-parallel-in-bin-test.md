@@ -58,3 +58,22 @@ Run `bin/test` and `bin/lint` from the repository root and report each exit
 code. Run `bin/test` three times in a row to catch races and report that all
 three passed. Report the measured serial and parallel shell-phase times and
 state that they were taken on a possibly loaded machine.
+
+## Claim
+
+Owner: claude
+Branch: task/TF-121
+Worktree: /Users/jesper/src/taskfactory/.taskfactory/worktrees/TF-121
+Base commit: a1dc807da91ff1ed5ed2b1537e4b3259e2c90dfa
+Started at: 2026-11-28T17:49:26Z
+
+## Outcome
+
+Integrated through PR 4 on GitHub as a rebase merge (`1f6b2f3`), not through
+`taskfactory integrate`, because the PR flow was used. `bin/test` runs the
+shell test files with bounded parallel jobs: `BIN_TEST_JOBS`, default 4, and 1
+means serial. `--budget` and `--verbose` stay serial. The worker measured the
+shell phase at about 47 to 53s serial and about 25 to 28s with 4 jobs, on a
+possibly loaded machine. Eight jobs showed no clear gain. A full `bin/test`
+took 24.7s in the orchestrator's own run. `bin/test`, `bin/lint` and
+`taskfactory verify TF-121` all passed.
