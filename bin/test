@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # test — run the shell tests and Go tests, narrowed by path; --budget enforces timing limits
+#
+# Shell tests run in parallel, at most BIN_TEST_JOBS at a time (default 4; set
+# BIN_TEST_JOBS=1 for serial). Each file's output is buffered and printed in
+# file order. --budget and --verbose always run serially, so load cannot
+# distort the per-case [TIME] limits.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -9,11 +14,17 @@ cd "${repo_root}"
 export LC_ALL=C
 
 # Limits from TF-087, enforced by --budget.
+jobs=${BIN_TEST_JOBS:-4}
+case "${jobs}" in
+  ''|*[!0-9]*|0) jobs=4 ;;
+esac
+
 shell_case_limit=1.000 # seconds, per [TIME] case line
 go_total_limit=5000    # milliseconds, for the selected Go packages
 
 usage() {
   printf 'Usage: bin/test [--verbose] [--budget] [PATH...]\n' >&2
+  printf '  Shell tests run in parallel (BIN_TEST_JOBS, default 4) unless --budget or --verbose is set.\n' >&2
 }
 
 verbose=0
@@ -250,9 +261,49 @@ run_go_tests() {
   rm -f "${out}"
 }
 
-for test_file in ${shell_tests[@]+"${shell_tests[@]}"}; do
-  run_shell_test "${test_file}"
-done
+# run_shell_tests_parallel FILE...: runs the files with at most ${jobs} at a
+# time, buffering each file's output, then prints every file's output in order.
+run_shell_tests_parallel() {
+  local dir i=0 test_file status
+  dir=$(mktemp -d)
+  for test_file in "$@"; do
+    if [[ ! -x "${test_file}" ]]; then
+      printf 'FAIL: shell test is not executable: %s\n' "${test_file}" >&2
+      failed=1
+      : > "${dir}/${i}.skip"
+    else
+      while (( $(jobs -rp | wc -l) >= jobs )); do sleep 0.05; done
+      (
+        status=0
+        "./${test_file}" > "${dir}/${i}.out" 2>&1 || status=$?
+        printf '%s\n' "${status}" > "${dir}/${i}.status"
+      ) &
+    fi
+    i=$((i + 1))
+  done
+  wait
+  i=0
+  for test_file in "$@"; do
+    if [[ ! -f "${dir}/${i}.skip" ]]; then
+      step_header "${test_file}"
+      cat "${dir}/${i}.out"
+      if [[ "$(cat "${dir}/${i}.status")" != 0 ]]; then
+        printf 'FAIL: shell test: %s (rerun with: ./%s)\n' "${test_file}" "${test_file}" >&2
+        failed=1
+      fi
+    fi
+    i=$((i + 1))
+  done
+  rm -rf "${dir}"
+}
+
+if (( budget || verbose || jobs == 1 )); then
+  for test_file in ${shell_tests[@]+"${shell_tests[@]}"}; do
+    run_shell_test "${test_file}"
+  done
+elif (( ${#shell_tests[@]} )); then
+  run_shell_tests_parallel "${shell_tests[@]}"
+fi
 
 if (( ${#go_packages[@]} )); then
   run_go_tests "${go_packages[@]}"

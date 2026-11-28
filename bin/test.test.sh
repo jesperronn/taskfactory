@@ -438,3 +438,33 @@ if [[ "${color_output}" == *"${esc}"* ]]; then
   exit 1
 fi
 printf '[PASS] color: plain when NO_COLOR is set, or without a terminal and FORCE_COLOR\n'
+
+# parallel: a failing file fails the parallel run and is named; output stays in
+# file order even when an earlier file finishes last.
+new_fixture parallel
+cat > "${fixture_root}/parallel/bin/a.test.sh" <<'EOS'
+#!/usr/bin/env bash
+sleep 0.3
+printf 'out-a\n'
+EOS
+cat > "${fixture_root}/parallel/bin/b.test.sh" <<'EOS'
+#!/usr/bin/env bash
+printf 'out-b\n'
+exit 5
+EOS
+cat > "${fixture_root}/parallel/bin/c.test.sh" <<'EOS'
+#!/usr/bin/env bash
+printf 'out-c\n'
+EOS
+chmod +x "${fixture_root}/parallel/bin/"*.test.sh
+par_status=0
+par_output=$(cd / && PATH="${fixture_root}/parallel/stubs:${PATH}" BIN_TEST_JOBS=3 "${fixture_root}/parallel/bin/test" 2>&1) || par_status=$?
+assert_status "${par_status}" 1 'parallel: a failing file fails the run'
+assert_contains "${par_output}" 'FAIL: shell test: bin/b.test.sh' 'parallel: the failing file is named'
+assert_contains "${par_output}" 'out-a' 'parallel: a passing file output is shown'
+par_order=$(grep -E '^(out-|==> bin/)' <<< "${par_output}" | tr '\n' ' ')
+if [[ "${par_order}" != '==> bin/a.test.sh out-a ==> bin/b.test.sh out-b ==> bin/c.test.sh out-c ' ]]; then
+  printf '[FAIL] parallel: output not in file order: %q\n' "${par_order}" >&2
+  exit 1
+fi
+printf '[PASS] parallel: output is printed in file order\n'
