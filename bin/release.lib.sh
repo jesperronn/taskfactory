@@ -177,7 +177,7 @@ release_bump_advice() {
       continue
     fi
     if [[ "${subject}" =~ ${RELEASE_BREAKING_SUBJECT_REGEX} ]] ||
-      printf '%s\n' "${body}" | grep -Eq '^BREAKING[ -]CHANGE:'; then
+      grep -Eq '^BREAKING[ -]CHANGE:' <<<"${body}"; then
       level=major
     elif [[ "${subject}" == feat:* || "${subject}" == feat\(* ]]; then
       [[ "${level}" == major ]] || level=minor
