@@ -207,7 +207,7 @@ if (( ${#gate_files[@]} )); then
     printf '%s\n' "$gate_findings" >&2
     echo "bin/lint: FAIL readability gate: ${gate_files[*]}" >&2
     failed=1
-  elif ! printf '%s\n' "$gate_report" | grep -q '^stats: checked='; then
+  elif ! grep -q '^stats: checked=' <<<"$gate_report"; then
     printf '%s\n' "$gate_report" >&2
     echo "bin/lint: FAIL readability gate could not run mdsmith" >&2
     failed=1

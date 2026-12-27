@@ -48,7 +48,7 @@ check_pair() {
   while IFS= read -r item; do
     [[ -n $item ]] || continue
     total=$((total + 1))
-    if ! printf '%s\n' "$simp" | grep -F -q -- "$item"; then
+    if ! grep -F -q -- "$item" <<<"$simp"; then
       missing=$((missing + 1))
       printf '  MISSING in simplified: %s\n' "$item"
     fi

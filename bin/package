@@ -76,7 +76,7 @@ else
 fi
 
 # Tar flavour: GNU and BSD spell the owner options differently.
-if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+if grep -q 'GNU tar' < <(tar --version 2>/dev/null); then
   tar_owner=(--owner=0 --group=0 --numeric-owner)
 else
   tar_owner=(--uid 0 --gid 0 --uname '' --gname '' --numeric-owner)

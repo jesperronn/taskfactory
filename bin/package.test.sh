@@ -90,7 +90,7 @@ fi
 if want skill; then
   assert_eq "$(tar -tzf "${out}/taskfactory-skill_${v}.tar.gz" | LC_ALL=C sort)" "taskfactory/
 taskfactory/SKILL.md" "skill archive is one taskfactory/ dir with only SKILL.md"
-  if tar -tzf "${out}/taskfactory-skill_${v}.tar.gz" | grep -q '\.claude'; then fail "skill archive has no .claude paths"; fi
+  if grep -q '\.claude' < <(tar -tzf "${out}/taskfactory-skill_${v}.tar.gz"); then fail "skill archive has no .claude paths"; fi
   pass "skill archive has no .claude paths"
   mkdir -p "${tmp}/badskill"
   printf -- '---\nname: broken\n---\n# no description\n' > "${tmp}/badskill/SKILL.md"
